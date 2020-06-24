@@ -2551,9 +2551,10 @@ static int adrv9002_tx_ssi_test_mode_fixed_pattern_get(void *arg, u64 *val)
 static int adrv9002_tx_ssi_test_mode_fixed_pattern_set(void *arg, const u64 val)
 {
 	struct adrv9002_tx_chan	*tx = arg;
+	u32 __val;
 
-	clamp_val(val, 0, U16_MAX);
-	tx->ssi_test.fixedDataPatternToCheck = val;
+	__val = clamp_val(val, 0, U16_MAX);
+	tx->ssi_test.fixedDataPatternToCheck = __val;
 
 	return 0;
 };

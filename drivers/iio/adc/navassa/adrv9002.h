@@ -10,65 +10,18 @@
 #ifndef IIO_TRX_ADRV9002_H_
 #define IIO_TRX_ADRV9002_H_
 
-#include <linux/module.h>
-#include <linux/device.h>
-#include <linux/kernel.h>
-#include <linux/slab.h>
-#include <linux/spi/spi.h>
-#include <linux/err.h>
-#include <linux/delay.h>
-#include <linux/io.h>
-#include <linux/string.h>
-#include <linux/debugfs.h>
-#include <linux/uaccess.h>
-#include <linux/firmware.h>
-#include <linux/interrupt.h>
+#include <linux/clk-provider.h>
+#include <linux/types.h>
+
+#include "adi_common_log.h"
+#include "adi_adrv9001_user.h"
+#include "adi_adrv9001_cals_types.h"
+#include "adi_adrv9001_radio_types.h"
+#include "adi_adrv9001_rx_gaincontrol_types.h"
 #ifdef CONFIG_DEBUG_FS
 #include "adi_adrv9001_ssi.h"
 #endif
-
-#include <linux/of.h>
-#include <linux/of_gpio.h>
-#include <linux/gpio/consumer.h>
-
-#include <asm/unaligned.h>
-
-#include <linux/iio/iio.h>
-#include <linux/iio/sysfs.h>
-
-#include <linux/clk.h>
-#include <linux/clkdev.h>
-#include <linux/clk-provider.h>
-
-#include "adi_adrv9001.h"
-#include "adi_adrv9001_arm.h"
-#include "adi_adrv9001_arm_types.h"
-#include "adi_adrv9001_auxdac.h"
-#include "adi_adrv9001_auxdac_types.h"
-#include "adi_adrv9001_cals.h"
-#include "adi_adrv9001_cals_types.h"
-#include "adi_adrv9001_error.h"
-#include "adi_adrv9001_gpio.h"
-#include "adi_adrv9001_gpio_types.h"
-#include "adi_adrv9001_mcs.h"
-#include "adi_adrv9001_mcs_types.h"
-#include "adi_adrv9001_radio.h"
-#include "adi_adrv9001_radio_types.h"
-#include "adi_adrv9001_rx_gaincontrol.h"
-#include "adi_adrv9001_rx_gaincontrol_types.h"
-#include "adi_adrv9001_rx.h"
-#include "adi_adrv9001_rx_types.h"
-#include "adi_adrv9001_spi.h"
-#include "adi_adrv9001_spi_types.h"
-#include "adi_adrv9001_stream.h"
-#include "adi_adrv9001_stream_types.h"
-#include "adi_adrv9001_tx.h"
-#include "adi_adrv9001_tx_types.h"
-#include "adi_adrv9001_types.h"
-#include "adi_adrv9001_user.h"
-#include "adi_adrv9001_utilities.h"
-#include "adi_adrv9001_utilities_types.h"
-#include "adi_adrv9001_version.h"
+#include "adi_platform_types.h"
 
 #define ADRV_ADDRESS(port, chan)	((port) << 8 | (chan))
 #define ADRV_ADDRESS_PORT(addr)		((addr) >> 8)
@@ -178,20 +131,18 @@ struct adrv9002_gpio {
 #define to_clk_priv(_hw) container_of(_hw, struct adrv9002_clock, hw)
 
 struct adrv9002_rf_phy {
-	struct spi_device	*spi;
-	struct iio_dev		*indio_dev;
-	struct gpio_desc	*reset_gpio;
-
+	struct spi_device		*spi;
+	struct iio_dev			*indio_dev;
+	struct gpio_desc		*reset_gpio;
 	/* Protect against concurrent accesses to the device */
-	struct mutex		lock;
-
-	struct clk		*clks[NUM_ADRV9002_CLKS];
-	struct adrv9002_clock	clk_priv[NUM_ADRV9002_CLKS];
-	struct clk_onecell_data	clk_data;
-	struct bin_attribute	bin;
-	char			*bin_attr_buf;
-	struct adrv9002_rx_chan	rx_channels[ADRV9002_CHANN_MAX];
-	struct adrv9002_tx_chan	tx_channels[ADRV9002_CHANN_MAX];
+	struct mutex			lock;
+	struct clk			*clks[NUM_ADRV9002_CLKS];
+	struct adrv9002_clock		clk_priv[NUM_ADRV9002_CLKS];
+	struct clk_onecell_data		clk_data;
+	struct bin_attribute		bin;
+	char				*bin_attr_buf;
+	struct adrv9002_rx_chan		rx_channels[ADRV9002_CHANN_MAX];
+	struct adrv9002_tx_chan		tx_channels[ADRV9002_CHANN_MAX];
 	struct adrv9002_gpio 		*adrv9002_gpios;
 	struct adi_adrv9001_Device	adrv9001_device;
 	struct adi_adrv9001_Device	*adrv9001;
@@ -199,9 +150,8 @@ struct adrv9002_rf_phy {
 	struct adi_adrv9001_Init	*curr_profile;
 	struct adi_adrv9001_Init	profile;
 	struct adi_adrv9001_InitCals	init_cals;
-
-	int			spi_device_id;
-	int			ngpios;
+	int				spi_device_id;
+	int				ngpios;
 #ifdef CONFIG_DEBUG_FS
 	struct adi_adrv9001_SsiCalibrationCfg ssi_delays;
 #endif

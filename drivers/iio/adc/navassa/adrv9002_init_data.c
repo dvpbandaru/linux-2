@@ -4,8 +4,15 @@
  *
  * Copyright 2020 Analog Devices Inc.
  */
-
 #include "adrv9002.h"
+#include "adi_adrv9001_utilities_types.h"
+#include "adi_adrv9001_clockSettings_types.h"
+#include "adi_adrv9001_deviceSysConfig_types.h"
+#include "adi_adrv9001_pfirBuffer_types.h"
+#include "adi_adrv9001_profile_types.h"
+#include "adi_adrv9001_rxSettings_types.h"
+#include "adi_adrv9001_types.h"
+#include "adi_adrv9001_txSettings_types.h"
 
 static struct adi_adrv9001_SpiSettings spiSettings = {
 	.msbFirst = 1,

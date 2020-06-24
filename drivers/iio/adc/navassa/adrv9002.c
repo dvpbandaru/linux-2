@@ -3,39 +3,50 @@
  * ADRV9002 RF Transceiver
  *
  * Copyright 2019 Analog Devices Inc.
- *
- * Licensed under the GPL-2.
  */
-
-#include <linux/module.h>
-#include <linux/device.h>
-#include <linux/kernel.h>
-#include <linux/slab.h>
-#include <linux/spi/spi.h>
-#include <linux/err.h>
-#include <linux/delay.h>
-#include <linux/io.h>
-#include <linux/string.h>
-#include <linux/debugfs.h>
-#include <linux/uaccess.h>
-#include <linux/firmware.h>
-#include <linux/interrupt.h>
-
-#include <linux/of.h>
-#include <linux/of_device.h>
-#include <linux/of_gpio.h>
-#include <linux/gpio/consumer.h>
-
-#include <asm/unaligned.h>
-
-#include <linux/iio/iio.h>
-#include <linux/iio/sysfs.h>
-
 #include <linux/clk.h>
 #include <linux/clkdev.h>
 #include <linux/clk-provider.h>
+#include <linux/debugfs.h>
+#include <linux/device.h>
+#include <linux/err.h>
+#include <linux/gpio/consumer.h>
+#include <linux/iio/iio.h>
+#include <linux/interrupt.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_device.h>
+#include <linux/slab.h>
+#include <linux/spi/spi.h>
+#include <linux/string.h>
 
 #include "adrv9002.h"
+#include "adi_adrv9001.h"
+#include "adi_adrv9001_arm.h"
+#include "adi_adrv9001_arm_types.h"
+#include "adi_adrv9001_cals.h"
+#include "adi_adrv9001_cals_types.h"
+#include "adi_common_types.h"
+#include "adi_adrv9001_gpio.h"
+#include "adi_adrv9001_gpio_types.h"
+#include "adi_adrv9001_profile_types.h"
+#include "adi_adrv9001_radio.h"
+#include "adi_adrv9001_radio_types.h"
+#include "adi_adrv9001_rx_gaincontrol.h"
+#include "adi_adrv9001_rx_gaincontrol_types.h"
+#include "adi_adrv9001_rx.h"
+#include "adi_adrv9001_rx_types.h"
+#include "adi_adrv9001_rxSettings_types.h"
+#include "adi_adrv9001_types.h"
+#include "adi_adrv9001_tx.h"
+#include "adi_adrv9001_tx_types.h"
+#include "adi_adrv9001_txSettings_types.h"
+#include "adi_adrv9001_utilities.h"
+#include "adi_adrv9001_utilities_types.h"
+#include "adi_adrv9001_version.h"
+#include "adi_common_error_types.h"
+#include "adi_platform_types.h"
 
 /* gpio0 starts at 1 in the API enum */
 #define ADRV9002_DGPIO_MIN	(ADI_ADRV9001_GPIO_DIGITAL_00 - 1)

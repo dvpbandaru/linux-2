@@ -590,14 +590,38 @@ static int adrv9002_set_ensm_mode(struct iio_dev *indio_dev,
 		return -ENODEV;
 
 	mutex_lock(&phy->lock);
+	/*
+	 * In TDD, we cannot have TX and RX enabled at the same time on the same
+	 * channel (due to TDD nature). Hence, we will return -EPERM if that is
+	 * attempted...
+	 */
+	if (phy->curr_profile->sysConfig.duplexMode == ADI_ADRV9001_TDD_MODE &&
+	    mode + 1 == ADI_ADRV9001_CHANNEL_RF_ENABLED) {
+		enum adi_adrv9001_ChannelState state;
+		/* just the last bit matters as RX is 0 and TX is 1 */
+		adi_common_Port_e __port = ~port & 0x1;
+
+		dev_info(&phy->spi->dev, "Check port: %d state\n", __port);
+		ret = adi_adrv9001_Radio_Channel_State_Get(phy->adrv9001, __port,
+							   chann->number, &state);
+		if (ret) {
+			ret = adrv9002_dev_err(phy);
+			goto unlock;
+		}
+
+		if (state == ADI_ADRV9001_CHANNEL_RF_ENABLED) {
+			ret = -EPERM;
+			goto unlock;
+		}
+	}
 	ret = adi_adrv9001_Radio_Channel_ToState(phy->adrv9001, port,
 						 chann->number, mode + 1);
+	if (ret)
+		ret = adrv9002_dev_err(phy);
+unlock:
 	mutex_unlock(&phy->lock);
 
-	if (ret)
-		return adrv9002_dev_err(phy);
-
-	return 0;
+	return ret;
 }
 
 static int adrv9002_get_ensm_mode(struct iio_dev *indio_dev,
@@ -1705,7 +1729,8 @@ static int adrv9002_dgpio_config(struct adrv9002_rf_phy *phy)
 
 #define ADRV9001_BF_EQUAL(mask, value) ((value) == ((value) & (mask)))
 
-static int adrv9001_rx_path_config(struct adrv9002_rf_phy *phy)
+static int adrv9001_rx_path_config(struct adrv9002_rf_phy *phy,
+				   const adi_adrv9001_ChannelState_e state)
 {
 	struct adi_adrv9001_Device *adrv9001_dev = phy->adrv9001;
 	int i, ret;
@@ -1737,8 +1762,8 @@ agc_cfg:
 			return adrv9002_dev_err(phy);
 
 rf_enable:
-		ret = adi_adrv9001_Radio_Channel_ToRfEnabled(adrv9001_dev, ADI_RX,
-							     rx->channel.number);
+		ret = adi_adrv9001_Radio_Channel_ToState(adrv9001_dev, ADI_RX,
+							 rx->channel.number, state);
 		if (ret)
 			return adrv9002_dev_err(phy);
 	}
@@ -1766,7 +1791,8 @@ static int adrv9002_tx_set_dac_full_scale(struct adrv9002_rf_phy *phy)
 	return ret;
 }
 
-static int adrv9002_tx_path_config(struct adrv9002_rf_phy *phy)
+static int adrv9002_tx_path_config(struct adrv9002_rf_phy *phy,
+				   const adi_adrv9001_ChannelState_e state)
 {
 	int i, ret;
 	struct adi_adrv9001_TxProfile *profi = phy->curr_profile->tx.txProfile;
@@ -1795,8 +1821,8 @@ static int adrv9002_tx_path_config(struct adrv9002_rf_phy *phy)
 			return adrv9002_dev_err(phy);
 
 rf_enable:
-		ret = adi_adrv9001_Radio_Channel_ToRfEnabled(phy->adrv9001, ADI_TX,
-							     tx->channel.number);
+		ret = adi_adrv9001_Radio_Channel_ToState(phy->adrv9001, ADI_TX,
+							 tx->channel.number, state);
 		if (ret)
 			return adrv9002_dev_err(phy);
 	}
@@ -1902,12 +1928,19 @@ static int adrv9002_setup(struct adrv9002_rf_phy *phy,
 	int ret;
 	struct adi_adrv9001_RxChannelCfg *adrv9001_rx_chann_cfg;
 	adi_adrv9001_gpMaskArray_t gp_mask;
+	adi_adrv9001_ChannelState_e init_state;
 
 	phy->curr_profile = adrv9002_init;
 	adrv9001_rx_chann_cfg = phy->curr_profile->rx.rxChannelCfg;
 
 	channel_mask = adrv9002_init->tx.txInitChannelMask |
 		(adrv9002_init->rx.rxInitChannelMask & ALL_RX_CHANNEL_MASK);
+
+	/* in TDD we cannot start with all ports enabled as RX/TX cannot be on at the same time */
+	if (phy->curr_profile->sysConfig.duplexMode == ADI_ADRV9001_TDD_MODE)
+		init_state = ADI_ADRV9001_CHANNEL_PRIMED;
+	else
+		init_state = ADI_ADRV9001_CHANNEL_RF_ENABLED;
 
 	adi_common_ErrorClear(&phy->adrv9001->common);
 	ret = adi_adrv9001_HwOpen(adrv9001_device, adrv9002_spi_settings_get());
@@ -1943,11 +1976,11 @@ static int adrv9002_setup(struct adrv9002_rf_phy *phy,
 	if (ret)
 		return adrv9002_dev_err(phy);
 
-	ret = adrv9001_rx_path_config(phy);
+	ret = adrv9001_rx_path_config(phy, init_state);
 	if (ret)
 		return ret;
 
-	ret = adrv9002_tx_path_config(phy);
+	ret = adrv9002_tx_path_config(phy, init_state);
 	if (ret)
 		return ret;
 

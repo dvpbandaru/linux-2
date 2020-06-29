@@ -50,10 +50,10 @@ static struct adi_adrv9001_Init adrv9002_init_lvds = {
 		.extLo1Divider = 2,
 		.extLo2Divider = 2,
 		.rfPllPhaseSyncMode = ADI_ADRV9001_RFPLLMCS_NOSYNC,
-		.rx1LoSelect = ADI_ADRV9001_LOSEL_LO1,
+		.rx1LoSelect = ADI_ADRV9001_LOSEL_LO2,
 		.rx2LoSelect = ADI_ADRV9001_LOSEL_LO2,
 		.tx1LoSelect = ADI_ADRV9001_LOSEL_LO1,
-		.tx2LoSelect = ADI_ADRV9001_LOSEL_LO2,
+		.tx2LoSelect = ADI_ADRV9001_LOSEL_LO1,
 		.rx1LoDivMode = ADI_ADRV9001_LO_DIV_MODE_LOW_POWER,
 		.rx2LoDivMode = ADI_ADRV9001_LO_DIV_MODE_LOW_POWER,
 		.tx1LoDivMode = ADI_ADRV9001_LO_DIV_MODE_LOW_POWER,
@@ -1241,7 +1241,7 @@ static struct adi_adrv9001_Init adrv9002_init_lvds = {
 		}
 	},
 	.sysConfig = {
-		.duplexMode = ADI_ADRV9001_TDD_MODE,
+		.duplexMode = ADI_ADRV9001_FDD_MODE,
 		.fhModeOn = 0,
 		.numDynamicProfile = 1,
 		.extMcsOn = 0,
@@ -1446,10 +1446,10 @@ static struct adi_adrv9001_Init adrv9002_init_cmos = {
 		.extLo1Divider = 2,
 		.extLo2Divider = 2,
 		.rfPllPhaseSyncMode = ADI_ADRV9001_RFPLLMCS_NOSYNC,
-		.rx1LoSelect = ADI_ADRV9001_LOSEL_LO1,
+		.rx1LoSelect = ADI_ADRV9001_LOSEL_LO2,
 		.rx2LoSelect = ADI_ADRV9001_LOSEL_LO2,
 		.tx1LoSelect = ADI_ADRV9001_LOSEL_LO1,
-		.tx2LoSelect = ADI_ADRV9001_LOSEL_LO2,
+		.tx2LoSelect = ADI_ADRV9001_LOSEL_LO1,
 		.rx1LoDivMode = ADI_ADRV9001_LO_DIV_MODE_LOW_POWER,
 		.rx2LoDivMode = ADI_ADRV9001_LO_DIV_MODE_LOW_POWER,
 		.tx1LoDivMode = ADI_ADRV9001_LO_DIV_MODE_LOW_POWER,
@@ -2594,7 +2594,7 @@ static struct adi_adrv9001_Init adrv9002_init_cmos = {
 		}
 	},
 	.sysConfig = {
-		.duplexMode = ADI_ADRV9001_TDD_MODE,
+		.duplexMode = ADI_ADRV9001_FDD_MODE,
 		.fhModeOn = 0,
 		.numDynamicProfile = 1,
 		.extMcsOn = 0,
@@ -2883,13 +2883,13 @@ static struct adi_adrv9001_RadioCtrlInit adrv9001_radio_ctrl_init = {
 			.pllCalibration = ADI_ADRV9001_PLL_CALIBRATION_NORMAL,
 			.loGenOptimization = ADI_ADRV9001_LO_GEN_OPTIMIZATION_POWER_CONSUMPTION,
 			.pllPower = ADI_ADRV9001_PLL_POWER_HIGH,
-			.carrierFrequency_Hz = 2400000000
+			.carrierFrequency_Hz = 2450000000
 		},
 		{
 			.pllCalibration = ADI_ADRV9001_PLL_CALIBRATION_NORMAL,
 			.loGenOptimization = ADI_ADRV9001_LO_GEN_OPTIMIZATION_POWER_CONSUMPTION,
 			.pllPower = ADI_ADRV9001_PLL_POWER_HIGH,
-			.carrierFrequency_Hz = 2400000000
+			.carrierFrequency_Hz = 2450000000
 		}
 	},
 	.txOutputPowerBoostEnable = { false, false },

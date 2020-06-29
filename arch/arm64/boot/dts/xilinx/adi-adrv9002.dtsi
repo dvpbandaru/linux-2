@@ -56,7 +56,7 @@
 			adi,peak-apd-upper-threshold-exceeded-count = <6>;
 			adi,peak-apd-lower-threshold-exceeded-count = <3>;
 			adi,peak-apd-gain-step-attack = <4>;
-			adi,peak-apd-gain-step-tecovery = <0>;
+			adi,peak-apd-gain-step-recovery = <0>;
 			adi,peak-hb-overload-en;
 			adi,peak-hb-overload-duration-count = <1>;
 			adi,peak-hb-overload-threshold-count = <1>;

@@ -524,7 +524,6 @@ static int adrv9002_set_agc_mode(struct iio_dev *indio_dev,
 				 const struct iio_chan_spec *chan, u32 mode)
 {
 	struct adrv9002_rf_phy *phy = iio_priv(indio_dev);
-	adi_adrv9001_RxGainControlMode_e val;
 	adi_common_ChannelNumber_e chann = ADRV_ADDRESS_CHAN(chan->address);
 	struct adrv9002_rx_chan *rx = &phy->rx_channels[chann];
 	int ret;
@@ -532,23 +531,12 @@ static int adrv9002_set_agc_mode(struct iio_dev *indio_dev,
 	if (!rx->channel.enabled)
 		return -ENODEV;
 
-	switch (mode) {
-	case 0:
-		val = ADI_ADRV9001_RX_GAIN_CONTROL_MODE_SPI;
-		break;
-	case 1:
-		val =  ADI_ADRV9001_RX_GAIN_CONTROL_MODE_PIN;
-		break;
-	case 2:
-		val = ADI_ADRV9001_RX_GAIN_CONTROL_MODE_AUTO;
-		break;
-	default:
+	if (mode > ADI_ADRV9001_RX_GAIN_CONTROL_MODE_AUTO)
 		return -EINVAL;
-	}
 
 	mutex_lock(&phy->lock);
 	ret = adi_adrv9001_Rx_GainControl_Mode_Set(phy->adrv9001,
-						   rx->channel.number, val);
+						   rx->channel.number, mode);
 	mutex_unlock(&phy->lock);
 
 	if (ret)
@@ -2921,12 +2909,12 @@ static int adrv9002_parse_rx_pinctl_dt(struct adrv9002_rf_phy *phy,
 		goto of_pinctrl_put;
 	}
 
-	ret = OF_ADRV9002_PINCTL("adi,increment-step-size", 1, 1, 72,
+	ret = OF_ADRV9002_PINCTL("adi,increment-step-size", 1, 1, 7,
 				 rx->pin_cfg->incrementStepSize, false);
 	if (ret)
 		goto of_pinctrl_put;
 
-	ret = OF_ADRV9002_PINCTL("adi,decrement-step-size", 1, 1, 72,
+	ret = OF_ADRV9002_PINCTL("adi,decrement-step-size", 1, 1, 7,
 				 rx->pin_cfg->decrementStepSize, false);
 	if (ret)
 		goto of_pinctrl_put;
@@ -3133,7 +3121,7 @@ static int adrv9002_parse_rx_agc_dt(struct adrv9002_rf_phy *phy,
 		goto out;
 
 	/* feedback pins*/
-	ret = ADRV9002_OF_AGC_PIN("adi,agc-power-feedback_low-thres_gain-change",
+	ret = ADRV9002_OF_AGC_PIN("adi,agc-power-feedback-low-thres-gain-change",
 				  ADI_ADRV9001_GPIO_PIN_CRUMB_01_00,
 				  ADI_ADRV9001_GPIO_PIN_CRUMB_15_14,
 				  rx->agc->power.feedback_lowThreshold_gainChange);

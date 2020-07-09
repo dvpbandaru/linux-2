@@ -6,7 +6,6 @@
  *
  * Licensed under the GPL-2.
  */
-
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/module.h>
@@ -37,6 +36,9 @@
 #define ADI_TX2_REG_OFF			0x4000
 #define ADI_TX_REG_RATE			0x4c
 #define ADI_TX_REG_CTRL_2		0x48
+#define ADI_TX_REG_CHAN_CTRL_7(c)	(0x0418 + (c) * 0x40)
+#define ADI_TX_REG_CTRL_1		0x44
+
 #define AIM_AXI_REG(off, addr)		((off) + (addr))
 #define	NUM_LANES_MASK			GENMASK(12, 8)
 #define NUM_LANES(x)			FIELD_PREP(NUM_LANES_MASK, x)
@@ -271,6 +273,8 @@ static int adrv9002_post_setup(struct iio_dev *indio_dev)
 
 	/* default to rx2tx2 mode */
 	axiadc_write(st, ADI_REG_CNTRL, 0);
+	/* FIXME: Support independent mode when the chip supports it */
+	phy->rx2tx2 = true;
 
 	for (i = 0; i < num_chan; i++) {
 		axiadc_write(st, ADI_REG_CHAN_CNTRL_1(i),
@@ -290,16 +294,305 @@ static int adrv9002_post_setup(struct iio_dev *indio_dev)
 	if (ret)
 		return ret;
 
+	/* reset axi core (TX1/RX1) and toogle mcs gpio */
+	axiadc_write(st, ADI_REG_RSTN, 0);
+	axiadc_write(st, AIM_AXI_REG(ADI_TX1_REG_OFF, ADI_REG_RSTN), 0);
+
 	/* get adc rate now */
 	conv->clk = phy->clks[RX1_SAMPL_CLK];
 	conv->adc_clk = clk_get_rate(conv->clk);
 
-	adrv9002_get_ssi_interface(phy, ADRV9002_CHANN_1, &ssi_intf, &n_lanes,
-				   &cmos_ddr);
+	for (i = 0; i < ADRV9002_CHANN_MAX; i++) {
+		adrv9002_get_ssi_interface(phy, i, &ssi_intf, &n_lanes,
+					   &cmos_ddr);
 
-	return adrv9002_interface_config(st, n_lanes, ssi_intf, cmos_ddr,
-					 ADRV9002_CHANN_1);
+		ret = adrv9002_interface_config(st, n_lanes, ssi_intf, cmos_ddr, i);
+		if (ret)
+			return ret;
+
+		if (phy->rx2tx2)
+			break;
+	}
+
+	/* bring axi core out of reset */
+	axiadc_write(st, ADI_REG_RSTN, ADI_RSTN | ADI_MMCM_RSTN);
+	axiadc_write(st, AIM_AXI_REG(ADI_TX1_REG_OFF, ADI_REG_RSTN),
+		     ADI_RSTN | ADI_MMCM_RSTN);
+
+	/* start interface tuning */
+	return adrv9002_intf_tuning(phy);
 }
+
+#ifdef DEBUG
+void adrv9002_axi_digital_tune_verbose(struct adrv9002_rf_phy *phy, u8 field[][8], const bool tx,
+				       const int channel)
+{
+	int i, j;
+	char c;
+	u8 clk;
+
+	if (tx)
+		clk = channel ? TX2_SAMPL_CLK : TX1_SAMPL_CLK;
+	else
+		clk = channel ? RX2_SAMPL_CLK : RX1_SAMPL_CLK;
+
+	pr_info("SAMPL CLK: %lu tuning: %s%d\n",
+	        clk_get_rate(phy->clks[clk]), tx ? "TX" : "RX",
+		channel ? 2 : 1);
+	pr_info("  ");
+	for (i = 0; i < 8; i++)
+		pr_cont("%x%s", i, i == 7 ? "" : ":");
+	pr_cont("\n");
+
+	for (i = 0; i < 8; i++) {
+		pr_info("%x:", i);
+		for (j = 0; j < 8; j++) {
+			if (field[i][j])
+			    c = '#';
+			else
+			    c = 'o';
+			pr_cont("%c ", c);
+		}
+		pr_cont("\n");
+	}
+}
+#else
+void adrv9002_axi_digital_tune_verbose(struct adrv9002_rf_phy *phy, u8 field[][8], const bool tx,
+				       const int channel)
+{
+}
+#endif
+
+static int adrv9002_axi_find_point(const u8 *field, const u8 sz, u8 *data_start)
+{
+	int i = sz;
+	int cnt = 0, start = -1, max_cnt = 0;
+
+	for (i = 0; i < sz; i++) {
+		if (!field[i]) {
+			if (start == -1)
+				start = i;
+
+			cnt++;
+		} else {
+			if (cnt > max_cnt) {
+				max_cnt = cnt;
+				*data_start = start;
+			}
+
+			start = -1;
+			cnt = 0;
+		}
+	}
+
+	if (cnt > max_cnt) {
+		max_cnt = cnt;
+		*data_start = start;
+	}
+
+	if (!max_cnt)
+		return -EIO;
+
+	return max_cnt;
+}
+
+static int adrv9002_axi_pn_check(const struct axiadc_converter *conv, const int off)
+{
+	struct axiadc_state *st = iio_priv(conv->indio_dev);
+	int n_chan = conv->chip_info->num_channels, chan;
+	struct adrv9002_rf_phy *phy = conv->phy;
+
+	/* reset result */
+	for (chan = 0; chan < n_chan; chan++)
+		axiadc_write(st, AIM_AXI_REG(off, ADI_REG_CHAN_STATUS(chan)),
+			     ADI_PN_ERR | ADI_PN_OOS);
+
+	usleep_range(5000, 5005);
+
+	/* check for errors in any channel */
+	for (chan = 0; chan < n_chan; chan++) {
+		/*
+		 * Dont search for errors on disabled ports. We won't have any
+		 * test signal in that case, so the core will treat it as an error
+		 */
+		if (!phy->rx_channels[chan / 2].channel.enabled) {
+			dev_info(&phy->spi->dev, "Ignore pn error in c:%d\n", chan);
+			continue;
+		}
+
+		if (axiadc_read(st, AIM_AXI_REG(off, ADI_REG_CHAN_STATUS(chan)))) {
+			dev_dbg(&phy->spi->dev, "pn error in c:%d\n", chan);
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+static void adrv9002_axi_tx_test_pattern_set(const struct axiadc_converter *conv, const int off,
+					     u32 *ctrl_7, const adi_adrv9001_SsiType_e ssi_type)
+{
+	struct axiadc_state *st = iio_priv(conv->indio_dev);
+	int n_chan = conv->chip_info->num_channels;
+	int c, sel;
+
+	if (ssi_type == ADI_ADRV9001_SSI_TYPE_CMOS)
+		/* FIXME: custom pattern - Need support for RAMP */
+		sel = 9;
+	else
+		/* pn15 */
+		sel = 7;
+
+	for (c = 0; c < n_chan; c++) {
+		ctrl_7[c] = axiadc_read(st, AIM_AXI_REG(off, ADI_TX_REG_CHAN_CTRL_7(c)));
+		axiadc_write(st, AIM_AXI_REG(off, ADI_TX_REG_CHAN_CTRL_7(c)), sel);
+		axiadc_write(st, AIM_AXI_REG(off, ADI_TX_REG_CTRL_1), 1);
+	}
+}
+
+static void adrv9002_axi_tx_test_pattern_restore(const struct axiadc_converter *conv, const int off,
+						 const u32 *saved_ctrl_7)
+{
+	struct axiadc_state *st = iio_priv(conv->indio_dev);
+	int n_chan = conv->chip_info->num_channels;
+	int c;
+
+	for (c = 0; c < n_chan; c++)
+		axiadc_write(st, AIM_AXI_REG(off, ADI_TX_REG_CHAN_CTRL_7(c)),
+			     saved_ctrl_7[c]);
+}
+static void adrv9002_axi_rx_test_pattern_pn_sel(const struct axiadc_converter *conv, const int off,
+						const adi_adrv9001_SsiType_e ssi_type)
+{
+	struct axiadc_state *st = iio_priv(conv->indio_dev);
+	int n_chan = conv->chip_info->num_channels;
+	int c;
+	u32 reg;
+	enum adc_pn_sel sel;
+
+	if (ssi_type == ADI_ADRV9001_SSI_TYPE_CMOS)
+		/* FIXME: custom pattern - Need support for RAMP */
+		sel = ADC_PN_OFF;
+	else
+		sel = ADC_PN15;
+
+	for (c = 0; c < n_chan; c++) {
+		reg = axiadc_read(st, AIM_AXI_REG(off, ADI_REG_CHAN_CNTRL_3(c)));
+		reg = (reg & ~ADI_ADC_PN_SEL(~0)) | ADI_ADC_PN_SEL(sel);
+		axiadc_write(st, AIM_AXI_REG(off, ADI_REG_CHAN_CNTRL_3(c)), reg);
+	}
+}
+
+int adrv9002_axi_intf_tune(struct adrv9002_rf_phy *phy, const bool tx, const int chann,
+			   const adi_adrv9001_SsiType_e ssi_type, u8 *clk_delay, u8 *data_delay)
+{
+	struct axiadc_converter *conv = spi_get_drvdata(phy->spi);
+	int ret, cnt, max_cnt = 0, off;
+	u8 field[8][8] = {0};
+	u8 clk, data;
+	u32 saved_ctrl_7[4];
+
+	if (tx) {
+		if (phy->rx2tx2 || !chann)
+			off = ADI_TX1_REG_OFF;
+		else
+			off = ADI_TX2_REG_OFF;
+
+		/* generate test pattern for tx test  */
+		adrv9002_axi_tx_test_pattern_set(conv, off, saved_ctrl_7, ssi_type);
+	} else {
+		if (phy->rx2tx2 || !chann)
+			off = 0;
+		else
+			off = ADI_RX2_REG_OFF;
+
+		adrv9002_axi_rx_test_pattern_pn_sel(conv, off, ssi_type);
+
+		/* start test */
+		ret = adrv9002_intf_test_cfg(phy, chann, tx, false, ssi_type);
+		if (ret)
+			return ret;
+	}
+
+	for (clk = 0; clk < ARRAY_SIZE(field); clk++) {
+		for (data = 0; data < sizeof(*field); data++) {
+			ret = adrv9002_intf_change_delay(phy, chann, clk, data, tx, ssi_type);
+			if (ret < 0)
+				return ret;
+
+			if (tx) {
+				/*
+				 * we need to restart the tx test for every iteration since it's
+				 * the only way to reset the counters.
+				 */
+				ret = adrv9002_intf_test_cfg(phy, chann, tx, false, ssi_type);
+				if (ret)
+					return ret;
+			}
+			/* check result */
+			if (!tx)
+				ret = adrv9002_axi_pn_check(conv, off);
+			else
+				ret = adrv9002_check_tx_test_pattern(phy, chann, ssi_type);
+
+			field[clk][data] |= ret;
+
+			if (tx) {
+				ret = adrv9002_intf_test_cfg(phy, chann, tx, true, ssi_type);
+				if (ret)
+					return ret;
+			}
+		}
+	}
+
+	adrv9002_axi_digital_tune_verbose(phy, field, tx, chann);
+
+	if (!tx) {
+		/* stop test */
+		ret = adrv9002_intf_test_cfg(phy, chann, tx, true, ssi_type);
+		if (ret)
+			return ret;
+	} else {
+		/* stop tx pattern */
+		adrv9002_axi_tx_test_pattern_restore(conv, off, saved_ctrl_7);
+	}
+
+	for (clk = 0; clk < ARRAY_SIZE(field); clk++) {
+		cnt = adrv9002_axi_find_point(&field[clk][0], sizeof(*field), &data);
+		if (cnt < 0)
+			continue;
+
+		if (cnt > max_cnt) {
+			max_cnt = cnt;
+			*clk_delay = clk;
+			*data_delay = data + max_cnt / 2;
+		}
+	}
+
+	return cnt < 0 ? cnt : 0;
+}
+EXPORT_SYMBOL(adrv9002_axi_intf_tune);
+
+void adrv9002_axi_interface_enable(struct adrv9002_rf_phy *phy, const int chan, const bool en)
+{
+	struct axiadc_converter *conv = spi_get_drvdata(phy->spi);
+	struct axiadc_state *st = iio_priv(conv->indio_dev);
+	const int rx_off = chan ? ADI_RX2_REG_OFF : 0;
+	const int tx_off = chan ? ADI_TX2_REG_OFF : ADI_TX1_REG_OFF;
+
+	if (en) {
+		/* bring axi core out of reset */
+		axiadc_write(st, AIM_AXI_REG(rx_off, ADI_REG_RSTN),
+			     ADI_RSTN | ADI_MMCM_RSTN);
+		axiadc_write(st, AIM_AXI_REG(tx_off, ADI_REG_RSTN),
+			     ADI_RSTN | ADI_MMCM_RSTN);
+	} else {
+		/* reset axi core*/
+		axiadc_write(st, AIM_AXI_REG(rx_off, ADI_REG_RSTN), 0);
+		axiadc_write(st, AIM_AXI_REG(tx_off, ADI_REG_RSTN), 0);
+	}
+}
+EXPORT_SYMBOL(adrv9002_axi_interface_enable);
 
 int adrv9002_register_axi_converter(struct adrv9002_rf_phy *phy)
 {
@@ -332,7 +625,6 @@ struct adrv9002_rf_phy *adrv9002_spi_to_phy(struct spi_device *spi)
 }
 EXPORT_SYMBOL(adrv9002_spi_to_phy);
 
-#ifdef CONFIG_DEBUG_FS
 adi_adrv9001_SsiType_e adrv9002_axi_ssi_type_get(struct adrv9002_rf_phy *phy)
 {
 	struct axiadc_converter *conv = spi_get_drvdata(phy->spi);
@@ -346,7 +638,6 @@ adi_adrv9001_SsiType_e adrv9002_axi_ssi_type_get(struct adrv9002_rf_phy *phy)
 		return ADI_ADRV9001_SSI_TYPE_LVDS;
 }
 EXPORT_SYMBOL(adrv9002_axi_ssi_type_get);
-#endif
 #else  /* CONFIG_CF_AXI_ADC */
 
 int adrv9002_hdl_loopback(struct adrv9002_rf_phy *phy, bool enable)

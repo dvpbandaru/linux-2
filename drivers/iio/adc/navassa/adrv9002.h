@@ -152,6 +152,7 @@ struct adrv9002_rf_phy {
 	struct adi_adrv9001_InitCals	init_cals;
 	int				spi_device_id;
 	int				ngpios;
+	u8				rx2tx2;
 #ifdef CONFIG_DEBUG_FS
 	struct adi_adrv9001_SsiCalibrationCfg ssi_delays;
 #endif
@@ -163,15 +164,24 @@ int adrv9002_axi_interface_set(struct adrv9002_rf_phy *phy, const u8 n_lanes,
 			       const u8 ssi_intf, const bool cmos_ddr,
 			       const int channel);
 struct adrv9002_rf_phy *adrv9002_spi_to_phy(struct spi_device *spi);
+int adrv9002_axi_intf_tune(struct adrv9002_rf_phy *phy, const bool tx, const int chann,
+			   const adi_adrv9001_SsiType_e ssi_type, u8 *clk_delay, u8 *data_delay);
+void adrv9002_axi_interface_enable(struct adrv9002_rf_phy *phy, const int chan, const bool en);
 int adrv9002_spi_read(struct spi_device *spi, u32 reg);
 int adrv9002_spi_write(struct spi_device *spi, u32 reg, u32 val);
 void adrv9002_get_ssi_interface(struct adrv9002_rf_phy *phy, const int channel,
 				u8 *ssi_intf, u8 *n_lanes, bool *cmos_ddr_en);
 int adrv9002_post_init(struct adrv9002_rf_phy *phy);
 void adrv9002_cmos_default_set(void);
-#ifdef CONFIG_DEBUG_FS
+int adrv9002_intf_tuning(struct adrv9002_rf_phy *phy);
+int adrv9002_intf_test_cfg(struct adrv9002_rf_phy *phy, const int chann, const bool tx,
+			   const bool stop, const adi_adrv9001_SsiType_e ssi_type);
+int adrv9002_check_tx_test_pattern(struct adrv9002_rf_phy *phy, const int chann,
+				   const adi_adrv9001_SsiType_e ssi_type);
+int adrv9002_intf_change_delay(struct adrv9002_rf_phy *phy, const int channel, u8 clk_delay,
+			       u8 data_delay, const bool tx,
+			       const adi_adrv9001_SsiType_e ssi_type);
 adi_adrv9001_SsiType_e adrv9002_axi_ssi_type_get(struct adrv9002_rf_phy *phy);
-#endif
 /* get init structs */
 struct adi_adrv9001_SpiSettings *adrv9002_spi_settings_get(void);
 struct adi_adrv9001_Init *adrv9002_init_get(void);

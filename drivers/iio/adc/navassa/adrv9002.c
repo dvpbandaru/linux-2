@@ -159,19 +159,21 @@ int adrv9002_spi_write(struct spi_device *spi, u32 reg, u32 val)
 void adrv9002_get_ssi_interface(struct adrv9002_rf_phy *phy, const int chann,
 				u8 *ssi_intf, u8 *n_lanes, bool *cmos_ddr_en)
 {
-	adi_adrv9001_TxProfile_t *tx_cfg;
-
-	if (chann >= ADRV9002_CHANN_MAX)
-		return;
+	/*
+	 * Using the RX profile since with TX, we can have, for example, TX1 disabled
+	 * while RX1 is enabled (the other way around is not permitted). Since this API
+	 * only looks to the channel, we would return invalid values in such a case...
+	 */
+	adi_adrv9001_RxProfile_t *rx_cfg;
 	/*
 	 * We only look for one port. Although theoretical possible, we are
 	 * assuming that ports on the same channel have the same number of lanes
 	 * and, obviously, the same interface type
 	 */
-	tx_cfg = &phy->curr_profile->tx.txProfile[chann];
-	*ssi_intf = tx_cfg->txSsiConfig.ssiType;
-	*n_lanes = tx_cfg->txSsiConfig.numLaneSel;
-	*cmos_ddr_en = tx_cfg->txSsiConfig.cmosDdrEn;
+	rx_cfg = &phy->curr_profile->rx.rxChannelCfg[chann].profile;
+	*ssi_intf = rx_cfg->rxSsiConfig.ssiType;
+	*n_lanes = rx_cfg->rxSsiConfig.numLaneSel;
+	*cmos_ddr_en = rx_cfg->rxSsiConfig.cmosDdrEn;
 }
 EXPORT_SYMBOL(adrv9002_get_ssi_interface);
 
@@ -306,6 +308,43 @@ static int adrv9002_clk_register(struct adrv9002_rf_phy *phy,
 	phy->clks[source] = clk;
 
 	return 0;
+}
+
+static void adrv9002_set_clk_rates(const struct adrv9002_rf_phy *phy)
+{
+	const struct adi_adrv9001_RxChannelCfg *rx_cfg = phy->curr_profile->rx.rxChannelCfg;
+	const struct adi_adrv9001_TxProfile *tx_cfg = phy->curr_profile->tx.txProfile;
+	int c;
+
+	for (c = 0; c < ADRV9002_CHANN_MAX; c++) {
+		const struct adrv9002_chan *rx = &phy->rx_channels[c].channel;
+		const struct adrv9002_chan *tx = &phy->tx_channels[c].channel;
+
+		if (!rx->enabled)
+			/* TX cannot be enabled without the corresponding RX */
+			continue;
+		else if (phy->rx2tx2 && c)
+			/* if in rx2tx2 we only care about RX1 clk */
+			goto tx_clk;
+
+		clk_set_rate(phy->clks[c], rx_cfg[c].profile.rxOutputRate_Hz);
+tx_clk:
+		if (!tx->enabled)
+			continue;
+		/*
+		 * the point here is that TX2 can be enabled and TX1 not. If we are in
+		 * rx2tx2 only TX1 is instantiated in the dds driver (with all 4 channels),
+		 * so we need to set the TX1 clk rate.
+		 */
+		if (phy->rx2tx2) {
+			clk_set_rate(phy->clks[TX1_SAMPL_CLK], tx_cfg[c].txInputRate_Hz);
+			/* if TX0 is enabled then there's nothing else todo.. */
+			if (!c)
+				break;
+		} else {
+			clk_set_rate(phy->clks[c + TX1_SAMPL_CLK], tx_cfg[c].txInputRate_Hz);
+		}
+	}
 }
 
 static int __adrv9002_dev_err(const struct adrv9002_rf_phy *phy,
@@ -1865,7 +1904,7 @@ static const u32 adrv9002_init_cals_mask[16][2] = {
 	[15] = {0x1BE5F7, 0x1BE5F7},
 };
 
-static void adrv9002_compute_init_cals(struct adrv9002_rf_phy *phy)
+static int adrv9002_compute_init_cals(struct adrv9002_rf_phy *phy)
 {
 	const u32 tx_channels[ADRV9002_CHANN_MAX] = {
 		ADI_ADRV9001_TX1, ADI_ADRV9001_TX2
@@ -1885,15 +1924,6 @@ static void adrv9002_compute_init_cals(struct adrv9002_rf_phy *phy)
 		struct adrv9002_tx_chan *tx = &phy->tx_channels[i];
 		struct adrv9002_rx_chan *rx = &phy->rx_channels[i];
 
-		if (ADRV9001_BF_EQUAL(phy->curr_profile->tx.txInitChannelMask,
-				      tx_channels[i])) {
-			dev_dbg(&phy->spi->dev, "TX%d enabled\n", i);
-			pos |= ADRV9002_TX_EN(i);
-			tx->channel.power = true;
-			tx->channel.enabled = true;
-			tx->channel.number = channels[i];
-		}
-
 		if (ADRV9001_BF_EQUAL(phy->curr_profile->rx.rxInitChannelMask,
 				      rx_channels[i])) {
 			dev_dbg(&phy->spi->dev, "RX%d enabled\n", i);
@@ -1901,7 +1931,30 @@ static void adrv9002_compute_init_cals(struct adrv9002_rf_phy *phy)
 			rx->channel.power = true;
 			rx->channel.enabled = true;
 			rx->channel.number = channels[i];
+		} else if (phy->rx2tx2 && i == ADRV9002_CHANN_1 ) {
+			/*
+			 * In rx2tx2 mode RX1 must be always enabled because RX2 cannot be
+			 * on without RX1. On top of this, TX cannot be enabled without the
+			 * corresponding RX. Hence, RX1 cannot really be disabled...
+			 */
+			dev_err(&phy->spi->dev, "In rx2tx2 mode RX1 must be always enabled...\n");
+			return -EINVAL;
 		}
+
+		if (ADRV9001_BF_EQUAL(phy->curr_profile->tx.txInitChannelMask,
+				      tx_channels[i])) {
+			if (!rx->channel.enabled) {
+				dev_err(&phy->spi->dev, "TX%d cannot be enabled while RX%d is disabled",
+					i + 1, i + 1);
+				return -EINVAL;
+			}
+			dev_dbg(&phy->spi->dev, "TX%d enabled\n", i);
+			pos |= ADRV9002_TX_EN(i);
+			tx->channel.power = true;
+			tx->channel.enabled = true;
+			tx->channel.number = channels[i];
+		}
+
 	}
 
 	phy->init_cals.chanInitCalMask[0] = adrv9002_init_cals_mask[pos][0];
@@ -1910,6 +1963,8 @@ static void adrv9002_compute_init_cals(struct adrv9002_rf_phy *phy)
 	dev_dbg(&phy->spi->dev, "pos: %u, Chan1:%X, Chan2:%X", pos,
 		phy->init_cals.chanInitCalMask[0],
 		phy->init_cals.chanInitCalMask[1]);
+
+	return 0;
 }
 
 static int adrv9002_setup(struct adrv9002_rf_phy *phy,
@@ -1926,12 +1981,10 @@ static int adrv9002_setup(struct adrv9002_rf_phy *phy,
 	u8 init_cals_error = 0;
 	u8 channel_mask = 0;
 	int ret;
-	struct adi_adrv9001_RxChannelCfg *adrv9001_rx_chann_cfg;
 	adi_adrv9001_gpMaskArray_t gp_mask;
 	adi_adrv9001_ChannelState_e init_state;
 
 	phy->curr_profile = adrv9002_init;
-	adrv9001_rx_chann_cfg = phy->curr_profile->rx.rxChannelCfg;
 
 	channel_mask = adrv9002_init->tx.txInitChannelMask |
 		(adrv9002_init->rx.rxInitChannelMask & ALL_RX_CHANNEL_MASK);
@@ -1942,13 +1995,17 @@ static int adrv9002_setup(struct adrv9002_rf_phy *phy,
 	else
 		init_state = ADI_ADRV9001_CHANNEL_RF_ENABLED;
 
+	/* compute init call and does some profile validations... */
+	ret = adrv9002_compute_init_cals(phy);
+	if (ret)
+		return ret;
+
 	adi_common_ErrorClear(&phy->adrv9001->common);
 	ret = adi_adrv9001_HwOpen(adrv9001_device, adrv9002_spi_settings_get());
 	if (ret)
 		return adrv9002_dev_err(phy);
 
 	adrv9002_set_loglevel(&adrv9001_device->common, ADI_HAL_LOG_ERR);
-	adrv9002_compute_init_cals(phy);
 
 	ret = adi_adrv9001_InitAnalog(adrv9001_device, adrv9002_init,
 			adrv9002_radio_init->adrv9001DeviceClockOutputDivisor);
@@ -1991,17 +2048,255 @@ static int adrv9002_setup(struct adrv9002_rf_phy *phy,
 	if (ret)
 		return adrv9002_dev_err(phy);
 
-	clk_set_rate(phy->clks[RX1_SAMPL_CLK],
-		     adrv9001_rx_chann_cfg[0].profile.rxOutputRate_Hz);
-	clk_set_rate(phy->clks[RX2_SAMPL_CLK],
-		     adrv9001_rx_chann_cfg[1].profile.rxOutputRate_Hz);
-	clk_set_rate(phy->clks[TX1_SAMPL_CLK],
-		     phy->curr_profile->tx.txProfile[0].txInputRate_Hz);
-	clk_set_rate(phy->clks[TX2_SAMPL_CLK],
-		     phy->curr_profile->tx.txProfile[1].txInputRate_Hz);
-
+	adrv9002_set_clk_rates(phy);
 	return adrv9002_dgpio_config(phy);
 }
+
+int adrv9002_intf_change_delay(struct adrv9002_rf_phy *phy, const int channel, u8 clk_delay,
+			       u8 data_delay, const bool tx, const adi_adrv9001_SsiType_e ssi_type)
+{
+	struct adi_adrv9001_SsiCalibrationCfg delays = {0};
+	int ret;
+
+	dev_dbg(&phy->spi->dev, "Set intf delay clk:%u, d:%u, tx:%d c:%d\n", clk_delay,
+		data_delay, tx, channel);
+
+	if (tx) {
+		delays.txClkDelay[channel] = clk_delay;
+		delays.txIDataDelay[channel] = data_delay;
+		delays.txQDataDelay[channel] = data_delay;
+		delays.txStrobeDelay[channel] = data_delay;
+		if (phy->rx2tx2 && !channel) {
+			delays.txClkDelay[channel + 1] = clk_delay;
+			delays.txIDataDelay[channel + 1] = data_delay;
+			delays.txQDataDelay[channel + 1] = data_delay;
+			delays.txStrobeDelay[channel + 1] = data_delay;
+		}
+	} else {
+		delays.rxClkDelay[channel] = clk_delay;
+		delays.rxIDataDelay[channel] = data_delay;
+		delays.rxQDataDelay[channel] = data_delay;
+		delays.rxStrobeDelay[channel] = data_delay;
+		if (phy->rx2tx2) {
+			delays.rxClkDelay[channel + 1] = clk_delay;
+			delays.rxIDataDelay[channel + 1] = data_delay;
+			delays.rxQDataDelay[channel + 1] = data_delay;
+			delays.rxStrobeDelay[channel + 1] = data_delay;
+		}
+	}
+
+	ret = adi_adrv9001_Ssi_Delay_Configure(phy->adrv9001, ssi_type, &delays);
+	if (ret)
+		return adrv9002_dev_err(phy);
+
+	return 0;
+}
+EXPORT_SYMBOL(adrv9002_intf_change_delay);
+
+int adrv9002_check_tx_test_pattern(struct adrv9002_rf_phy *phy, const int chann,
+				   const adi_adrv9001_SsiType_e ssi_type)
+{
+	int ret;
+	struct adrv9002_chan *chan = &phy->tx_channels[chann].channel;
+	adi_adrv9001_SsiTestModeData_e test_data = ssi_type == ADI_ADRV9001_SSI_TYPE_CMOS ?
+						ADI_ADRV9001_SSI_TESTMODE_DATA_RAMP_NIBBLE :
+						ADI_ADRV9001_SSI_TESTMODE_DATA_PRBS15;
+	struct adi_adrv9001_TxSsiTestModeCfg cfg = {0};
+	struct adi_adrv9001_TxSsiTestModeStatus status = {0};
+
+	cfg.testData = test_data;
+
+	ret = adi_adrv9001_Ssi_Tx_TestMode_Status_Inspect(phy->adrv9001, chan->number, ssi_type,
+							  ADI_ADRV9001_SSI_FORMAT_16_BIT_I_Q_DATA,
+							  &cfg, &status);
+	if (ret)
+		return adrv9002_dev_err(phy);
+
+	dev_dbg(&phy->spi->dev, "[c%d]: d_e:%u, f_f:%u f_e:%u, s_e:%u", chan->number, status.dataError,
+		status.fifoFull, status.fifoEmpty, status.strobeAlignError);
+
+	/* only looking for data errors for now */
+	if (status.dataError)
+		return 1;
+
+	if (!phy->rx2tx2 || chann)
+		return 0;
+
+	chan = &phy->tx_channels[chann + 1].channel;
+	if (!chan->enabled)
+		return 0;
+
+	memset(&status, 0, sizeof(status));
+	ret = adi_adrv9001_Ssi_Tx_TestMode_Status_Inspect(phy->adrv9001, chan->number, ssi_type,
+							  ADI_ADRV9001_SSI_FORMAT_16_BIT_I_Q_DATA,
+							  &cfg, &status);
+	if (ret)
+		return adrv9002_dev_err(phy);
+
+	dev_dbg(&phy->spi->dev, "[c%d]: d_e:%u, f_f:%u f_e:%u, s_e:%u", chan->number,
+		status.dataError, status.fifoFull, status.fifoEmpty, status.strobeAlignError);
+
+	if (status.dataError)
+		return 1;
+
+	return 0;
+}
+EXPORT_SYMBOL(adrv9002_check_tx_test_pattern);
+
+int adrv9002_intf_test_cfg(struct adrv9002_rf_phy *phy, const int chann, const bool tx,
+			   const bool stop, const adi_adrv9001_SsiType_e ssi_type)
+{
+	int ret;
+	struct adrv9002_chan *chan;
+	adi_adrv9001_SsiTestModeData_e test_data = ssi_type == ADI_ADRV9001_SSI_TYPE_CMOS ?
+						ADI_ADRV9001_SSI_TESTMODE_DATA_RAMP_NIBBLE :
+						ADI_ADRV9001_SSI_TESTMODE_DATA_PRBS15;
+
+	dev_dbg(&phy->spi->dev, "cfg test stop:%u, ssi:%d, c:%d, tx:%d\n", stop, ssi_type, chann,
+		tx);
+
+	if (tx) {
+		struct adi_adrv9001_TxSsiTestModeCfg cfg = {0};
+		chan = &phy->tx_channels[chann].channel;
+
+		cfg.testData = stop ? ADI_ADRV9001_SSI_TESTMODE_DATA_NORMAL : test_data;
+		ret = adi_adrv9001_Ssi_Tx_TestMode_Configure(phy->adrv9001, chan->number, ssi_type,
+							     ADI_ADRV9001_SSI_FORMAT_16_BIT_I_Q_DATA,
+							     &cfg);
+		if (ret)
+			return adrv9002_dev_err(phy);
+
+		if (!phy->rx2tx2 || chann)
+			return 0;
+
+		chan = &phy->tx_channels[chann + 1].channel;
+		if (!chan->enabled)
+			return 0;
+
+		ret = adi_adrv9001_Ssi_Tx_TestMode_Configure(phy->adrv9001, chan->number, ssi_type,
+							     ADI_ADRV9001_SSI_FORMAT_16_BIT_I_Q_DATA,
+							     &cfg);
+		if (ret)
+			return adrv9002_dev_err(phy);
+
+	} else {
+		struct adi_adrv9001_RxSsiTestModeCfg cfg = {0};
+		chan = &phy->rx_channels[chann].channel;
+
+		cfg.testData = stop ? ADI_ADRV9001_SSI_TESTMODE_DATA_NORMAL : test_data;
+		ret = adi_adrv9001_Ssi_Rx_TestMode_Configure(phy->adrv9001, chan->number, ssi_type,
+							     ADI_ADRV9001_SSI_FORMAT_16_BIT_I_Q_DATA,
+							     &cfg);
+		if (ret)
+			return adrv9002_dev_err(phy);
+
+		if (!phy->rx2tx2)
+			return 0;
+
+		/* on rx2tx2 RX1 must be enabled so we are fine in assuming chan=0 at this point */
+		chan = &phy->rx_channels[chann + 1].channel;
+		if (!chan->enabled)
+			return 0;
+
+		ret = adi_adrv9001_Ssi_Rx_TestMode_Configure(phy->adrv9001, chan->number, ssi_type,
+							     ADI_ADRV9001_SSI_FORMAT_16_BIT_I_Q_DATA,
+							     &cfg);
+		if (ret)
+			return adrv9002_dev_err(phy);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL(adrv9002_intf_test_cfg);
+
+static int adrv9002_intf_tuning_unlocked(struct adrv9002_rf_phy *phy)
+{
+	struct adi_adrv9001_SsiCalibrationCfg delays = {0};
+	int ret;
+	u8 clk_delay, data_delay;
+	struct adrv9002_chan *chan;
+	adi_adrv9001_SsiType_e ssi_type = adrv9002_axi_ssi_type_get(phy);
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(phy->rx_channels); i++) {
+		chan = &phy->rx_channels[i].channel;
+
+		if (!chan->enabled)
+			continue;
+
+		ret = adrv9002_axi_intf_tune(phy, false, i, ssi_type, &clk_delay, &data_delay);
+		if (ret)
+			return ret;
+
+		dev_dbg(&phy->spi->dev, "RX: Got clk: %u, data: %u\n", clk_delay, data_delay);
+		delays.rxClkDelay[i] = clk_delay;
+		delays.rxIDataDelay[i] = data_delay;
+		delays.rxQDataDelay[i] = data_delay;
+		delays.rxStrobeDelay[i] = data_delay;
+		/*
+		 * In rx2tx2 we should treat RX1/RX2 as the same. Hence, we will run
+		 * the test simultaneosly for both ports and configure the same delays.
+		 * Moreover rx2 cannot be enabled while rx1 is disabled...
+		 */
+		if (phy->rx2tx2) {
+			/* set RX2 delays */
+			delays.rxClkDelay[i + 1] = clk_delay;
+			delays.rxIDataDelay[i + 1] = data_delay;
+			delays.rxQDataDelay[i + 1] = data_delay;
+			delays.rxStrobeDelay[i + 1] = data_delay;
+			break;
+		}
+	}
+
+	for (i = 0; i < ARRAY_SIZE(phy->tx_channels); i++) {
+		chan = &phy->tx_channels[i].channel;
+
+		if (!chan->enabled)
+			continue;
+
+		ret = adrv9002_axi_intf_tune(phy, true, i, ssi_type, &clk_delay, &data_delay);
+		if (ret)
+			return ret;
+
+		dev_dbg(&phy->spi->dev, "TX: Got clk: %u, data: %u\n", clk_delay, data_delay);
+		delays.txClkDelay[i] = clk_delay;
+		delays.txIDataDelay[i] = data_delay;
+		delays.txQDataDelay[i] = data_delay;
+		delays.txStrobeDelay[i] = data_delay;
+		/*
+		 * In rx2tx2 we should treat TX1/TX2 as the same. Hence, we will run
+		 * the test simultaneosly for both ports and configure the same delays.
+		 */
+		if (phy->rx2tx2) {
+			if (!i) {
+				/* set TX2 delays */
+				delays.txClkDelay[i + 1] = clk_delay;
+				delays.txIDataDelay[i + 1] = data_delay;
+				delays.txQDataDelay[i + 1] = data_delay;
+				delays.txStrobeDelay[i + 1] = data_delay;
+			}
+			break;
+		}
+	}
+
+	ret = adi_adrv9001_Ssi_Delay_Configure(phy->adrv9001, ssi_type, &delays);
+	if (ret)
+		return adrv9002_dev_err(phy);
+
+	return 0;
+}
+
+int adrv9002_intf_tuning(struct adrv9002_rf_phy *phy)
+{
+	int ret;
+
+	mutex_lock(&phy->lock);
+	ret = adrv9002_intf_tuning_unlocked(phy);
+	mutex_unlock(&phy->lock);
+
+	return ret;
+}
+EXPORT_SYMBOL(adrv9002_intf_tuning);
 
 static void adrv9002_cleanup(struct adrv9002_rf_phy *phy)
 {
@@ -3365,6 +3660,7 @@ static int adrv9002_profile_update(struct adrv9002_rf_phy *phy)
 	int ret;
 	bool cmos_ddr;
 	u8 n_lanes, ssi_intf;
+	int c;
 
 	adrv9002_cleanup(phy);
 	ret = adrv9002_setup(phy, &phy->profile);
@@ -3374,18 +3670,34 @@ static int adrv9002_profile_update(struct adrv9002_rf_phy *phy)
 		if (ret)
 			return ret;
 	}
-	/*
-	 * For now we are just defaulting to rx2tx2 mode. Hence we just get/set
-	 * channel 1 ssi info.
-	 */
-	adrv9002_get_ssi_interface(phy, ADRV9002_CHANN_1, &ssi_intf, &n_lanes,
-				   &cmos_ddr);
-	ret = adrv9002_axi_interface_set(phy, n_lanes, ssi_intf, cmos_ddr,
-					 ADRV9002_CHANN_1);
-	if (ret)
-		return ret;
 
-	return 0;
+	for (c = 0; c < ADRV9002_CHANN_MAX; c++) {
+		/*
+		 * Care only about RX because TX cannot be enabled while the RX on the
+		 * same channel is disabled. This will also work in rx2tx2 mode since we
+		 * only care at channel 1 and RX1 must be enabled. However, TX1 can be
+		 * disabled which would lead to problems since we would no configure channel 1...
+		 */
+		struct adrv9002_chan *chan = &phy->rx_channels[c].channel;
+
+		if (!chan->enabled)
+			continue;
+
+		/* the SSI settings should be done with the core in reset */
+		adrv9002_axi_interface_enable(phy, c, false);
+
+		adrv9002_get_ssi_interface(phy, c, &ssi_intf, &n_lanes, &cmos_ddr);
+		ret = adrv9002_axi_interface_set(phy, n_lanes, ssi_intf, cmos_ddr, c);
+		if (ret)
+			return ret;
+
+		adrv9002_axi_interface_enable(phy, c, true);
+
+		if (phy->rx2tx2)
+			break;
+	}
+
+	return adrv9002_intf_tuning_unlocked(phy);
 }
 
 static ssize_t

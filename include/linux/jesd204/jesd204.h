@@ -9,6 +9,8 @@
 
 struct jesd204_dev;
 
+#include <linux/jesd204/jesd204_printk.h>
+
 enum jesd204_subclass {
 	JESD204_SUBCLASS_0,
 	JESD204_SUBCLASS_1,
